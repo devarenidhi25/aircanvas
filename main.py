@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""
+main.py - Application entry point and real-time processing loop for AirCanvas.
+"""
+
+import cv2
+import sys
+import time
+from pathlib import Path
+
+from hand_tracker import HandTracker
+from gestures import GestureRecognizer
+from canvas import CanvasManager, BRUSH_SIZES
+from ui import UIManager
+from recognition import ShapeRecognizer, HandwritingRecognizer
+
+def main():
+    print("=== Starting AirCanvas ===")
+    width, height = 1280, 720
+
+    # Initialize modules
+    tracker = HandTracker()
+    gestures = GestureRecognizer()
+    canvas = CanvasManager(width=width, height=height)
+    ui = UIManager(width=width, height=height)
+    shape_recognizer = ShapeRecognizer()
+    ocr_recognizer = HandwritingRecognizer()
+
+    # Open webcam
+    cap = cv2.VideoCapture(0)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+
+    if not cap.isOpened():
+        print("[ERROR] Could not open default webcam (camera 0). Please check camera permissions and connection.")
+        sys.exit(1)
+
+    print("[INFO] Webcam initialized successfully.")
+    print("[INFO] Controls:")
+    print("  - Pinch index & thumb to draw")
+    print("  - Click toolbar buttons by pinching over them")
+    print("  - Keyboard shortcuts: Q/Esc (Quit), P (Pen), G (Shape), T (Text), E (Eraser)")
+    print("    C (Clear), Z (Undo), Y (Redo), S (Save), Enter (Convert), L (Toggle Landmarks)")
+
+    app_mode = "Pen"  # Pen, Shape, Text
+    show_landmarks = True
+    last_pinch_state = False
+    fps_time = time.time()
+    fps_counter = 0
+    current_fps = 0.0
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            print("[WARNING] Failed to grab frame from webcam.")
+            break
+
+        # Mirror frame for natural interaction
+        frame = cv2.flip(frame, 1)
+
+        # Ensure frame dimensions match canvas
+        if frame.shape[1] != width or frame.shape[0] != height:
+            frame = cv2.resize(frame, (width, height))
+
+        # 1. Hand Tracking
+        hands_data = tracker.process_frame(frame)
+        tracking_active = hands_data is not None and len(hands_data) > 0
+
+        # 2. Gesture Analysis
+        gesture_state = gestures.analyze_gestures(hands_data)
+        cursor = gesture_state["cursor"]
+        pinching = gesture_state["pinching"]
+        open_palm = gesture_state["open_palm"]
+
+        # 3. Handle Toolbar & Drawing Interactions
+        if cursor and pinching:
+            # Check if pinching over toolbar
+            if cursor[1] <= ui.toolbar_height:
+                if gestures.can_trigger_action():
+                    clicked_btn = ui.check_button_click(cursor)
+                    if clicked_btn:
+                        bname = clicked_btn["name"]
+                        btype = clicked_btn["type"]
+                        if btype == "mode":
+                            app_mode = bname
+                            canvas.is_eraser = False
+                            print(f"[INFO] Mode switched to: {app_mode}")
+                        elif btype == "action":
+                            if bname == "Eraser":
+                                canvas.toggle_eraser()
+                                print(f"[INFO] Eraser toggled: {canvas.is_eraser}")
+                            elif bname == "Undo":
+                                canvas.undo()
+                            elif bname == "Redo":
+                                canvas.redo()
+                            elif bname == "Clear":
+                                canvas.clear()
+                            elif bname == "Save":
+                                saved_path = canvas.save_drawing()
+                                print(f"[INFO] Drawing saved to: {saved_path}")
+                            elif bname == "Convert":
+                                # Handle conversion
+                                bbox = (100, 150, width - 100, height - 100)
+                                if app_mode == "Shape":
+                                    recognized_shape = shape_recognizer.recognize_shape(canvas.canvas, bbox)
+                                    print(f"[INFO] Recognized shape: {recognized_shape}")
+                                    if recognized_shape != "Unknown":
+                                        canvas.draw_shape(recognized_shape, bbox)
+                                elif app_mode == "Text":
+                                    recognized_text = ocr_recognizer.recognize(canvas.canvas, bbox)
+                                    print(f"[INFO] Recognized text: {recognized_text}")
+                                    if recognized_text:
+                                        canvas.draw_text(recognized_text, (200, 300))
+                        elif btype == "color":
+                            canvas.set_color(bname)
+                            print(f"[INFO] Color selected: {bname}")
+                        elif btype == "size":
+                            canvas.set_brush_size(bname)
+                            print(f"[INFO] Brush size: {bname}")
+            else:
+                # Drawing area interaction
+                if not open_palm:
+                    if not last_pinch_state:
+                        canvas.start_stroke(cursor)
+                    else:
+                        canvas.continue_stroke(cursor)
+        else:
+            if last_pinch_state:
+                canvas.end_stroke()
+
+        last_pinch_state = pinching if cursor and cursor[1] > ui.toolbar_height else False
+
+        # 4. Canvas Compositing
+        display_frame = canvas.composite(frame)
+
+        # 5. Optional Landmark Visualization
+        if show_landmarks and tracking_active:
+            display_frame = tracker.draw_landmarks(display_frame, hands_data)
+
+        # 6. Render UI Overlays
+        app_state = {
+            "mode": app_mode,
+            "color": canvas.current_color_name,
+            "brush_size": canvas.current_brush_size_name,
+            "is_eraser": canvas.is_eraser,
+            "tracking": tracking_active,
+            "pinching": pinching,
+            "cursor": cursor
+        }
+        display_frame = ui.draw_ui(display_frame, app_state)
+
+        # Calculate FPS
+        fps_counter += 1
+        if time.time() - fps_time >= 1.0:
+            current_fps = fps_counter / (time.time() - fps_time)
+            fps_counter = 0
+            fps_time = time.time()
+
+        cv2.putText(display_frame, f"FPS: {current_fps:.1f}", (width - 120, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2, cv2.LINE_AA)
+
+        # Display window
+        cv2.imshow("AirCanvas", display_frame)
+
+        # 7. Keyboard Shortcuts
+        key = cv2.waitKey(1) & 0xFF
+        if key in [27, ord('q'), ord('Q')]:
+            break
+        elif key in [ord('p'), ord('P')]:
+            app_mode = "Pen"
+            canvas.is_eraser = False
+        elif key in [ord('g'), ord('G')]:
+            app_mode = "Shape"
+            canvas.is_eraser = False
+        elif key in [ord('t'), ord('T')]:
+            app_mode = "Text"
+            canvas.is_eraser = False
+        elif key in [ord('e'), ord('E')]:
+            canvas.toggle_eraser()
+        elif key in [ord('c'), ord('C')]:
+            canvas.clear()
+        elif key in [ord('z'), ord('Z')]:
+            canvas.undo()
+        elif key in [ord('y'), ord('Y')]:
+            canvas.redo()
+        elif key in [ord('s'), ord('S')]:
+            path = canvas.save_drawing()
+            print(f"[INFO] Saved drawing to {path}")
+        elif key in [ord('l'), ord('L')]:
+            show_landmarks = not show_landmarks
+        elif key == ord('+'):
+            sizes = list(BRUSH_SIZES.keys())
+            idx = sizes.index(canvas.current_brush_size_name)
+            if idx < len(sizes) - 1:
+                canvas.set_brush_size(sizes[idx + 1])
+        elif key == ord('-'):
+            sizes = list(BRUSH_SIZES.keys())
+            idx = sizes.index(canvas.current_brush_size_name)
+            if idx > 0:
+                canvas.set_brush_size(sizes[idx - 1])
+        elif key == 13:  # Enter key
+            bbox = (100, 150, width - 100, height - 100)
+            if app_mode == "Shape":
+                sh = shape_recognizer.recognize_shape(canvas.canvas, bbox)
+                print(f"[INFO] Recognized shape: {sh}")
+                if sh != "Unknown":
+                    canvas.draw_shape(sh, bbox)
+            elif app_mode == "Text":
+                txt = ocr_recognizer.recognize(canvas.canvas, bbox)
+                print(f"[INFO] Recognized text: {txt}")
+                if txt:
+                    canvas.draw_text(txt, (200, 300))
+
+    # Cleanup
+    cap.release()
+    cv2.destroyAllWindows()
+    tracker.close()
+    print("[INFO] AirCanvas exited gracefully.")
+
+if __name__ == "__main__":
+    main()

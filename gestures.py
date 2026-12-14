@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+gestures.py - Rule-based gesture recognition, cursor smoothing, and debouncing for AirCanvas.
+"""
+
+import math
+import time
+import numpy as np
+from typing import List, Tuple, Dict, Any, Optional
+
+class GestureRecognizer:
+    def __init__(self, smoothing_alpha: float = 0.5):
+        self.alpha = smoothing_alpha
+        self.smoothed_cursor: Optional[Tuple[int, int]] = None
+
+        # Pinch state management with hysteresis
+        self.is_pinching = False
+        self.pinch_activate_thresh = 0.12  # Fraction of hand scale
+        self.pinch_release_thresh = 0.18   # Fraction of hand scale
+
+        # Gesture timing / debouncing
+        self.last_action_time = 0.0
+        self.cooldown = 0.4  # seconds
+
+        # Gesture hold timers for mode switches
+        self.two_fingers_start_time = 0.0
+        self.two_fingers_hold_duration = 0.6  # seconds to hold for shape mode switch
+
+    def smooth_cursor(self, current_pt: Tuple[int, int]) -> Tuple[int, int]:
+        if self.smoothed_cursor is None:
+            self.smoothed_cursor = current_pt
+        else:
+            sx = int(self.alpha * current_pt[0] + (1 - self.alpha) * self.smoothed_cursor[0])
+            sy = int(self.alpha * current_pt[1] + (1 - self.alpha) * self.smoothed_cursor[1])
+            self.smoothed_cursor = (sx, sy)
+        return self.smoothed_cursor
+
+    def calculate_hand_scale(self, landmarks: List[Tuple[float, float, float]]) -> float:
+        """Calculate hand scale based on distance between wrist (0) and middle finger MCP (9)."""
+        if not landmarks or len(landmarks) < 10:
+            return 1.0
+        wrist = np.array(landmarks[0][:2])
+        middle_mcp = np.array(landmarks[9][:2])
+        scale = np.linalg.norm(wrist - middle_mcp)
+        return max(scale, 1.0)  # Avoid zero division
+
+    def detect_pinch(self, landmarks: List[Tuple[float, float, float]]) -> bool:
+        """Detect thumb-index pinch using normalized distance relative to hand scale."""
+        if not landmarks or len(landmarks) < 9:
+            return False
+
+        thumb_tip = np.array(landmarks[4][:2])
+        index_tip = np.array(landmarks[8][:2])
+        pinch_dist = np.linalg.norm(thumb_tip - index_tip)
+
+        hand_scale = self.calculate_hand_scale(landmarks)
+        norm_dist = pinch_dist / hand_scale
+
+        if not self.is_pinching:
+            if norm_dist < self.pinch_activate_thresh:
+                self.is_pinching = True
+        else:
+            if norm_dist > self.pinch_release_thresh:
+                self.is_pinching = False
+
+        return self.is_pinching
+
+    def is_two_fingers_raised(self, landmarks: List[Tuple[float, float, float]]) -> bool:
+        """Detect if index and middle fingers are raised while ring and pinky are folded."""
+        if not landmarks or len(landmarks) < 21:
+            return False
+
+        # Tips: Index(8), Middle(12), Ring(16), Pinky(20)
+        # PIPs: Index(6), Middle(10), Ring(14), Pinky(18)
+        index_up = landmarks[8][1] < landmarks[6][1]
+        middle_up = landmarks[12][1] < landmarks[10][1]
+        ring_down = landmarks[16][1] > landmarks[14][1]
+        pinky_down = landmarks[20][1] > landmarks[18][1]
+
+        return index_up and middle_up and ring_down and pinky_down
+
+    def is_open_palm(self, landmarks: List[Tuple[float, float, float]]) -> bool:
+        """Detect if all 5 fingers are extended (open palm)."""
+        if not landmarks or len(landmarks) < 21:
+            return False
+
+        # Check if tips are above PIP joints for all 4 fingers
+        fingers_up = (
+            landmarks[8][1] < landmarks[6][1] and
+            landmarks[12][1] < landmarks[10][1] and
+            landmarks[16][1] < landmarks[14][1] and
+            landmarks[20][1] < landmarks[18][1]
+        )
+        return fingers_up
+
+    def can_trigger_action(self) -> bool:
+        """Check cooldown to prevent rapid multi-triggering on toolbar buttons."""
+        current_time = time.time()
+        if current_time - self.last_action_time > self.cooldown:
+            self.last_action_time = current_time
+            return True
+        return False
+
+    def analyze_gestures(self, hands_data: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+        """
+        Analyze hand tracking data and return current gesture state:
+        - cursor: (x, y) smoothed coordinates of index fingertip
+        - pinching: boolean
+        - two_fingers: boolean
+        - open_palm: boolean
+        - handedness: string
+        """
+        result = {
+            "cursor": None,
+            "pinching": False,
+            "two_fingers": False,
+            "open_palm": False,
+            "handedness": "Right"
+        }
+
+        if not hands_data or len(hands_data) == 0:
+            self.smoothed_cursor = None
+            self.is_pinching = False
+            return result
+
+        hand = hands_data[0]
+        lms = hand['landmarks']
+        result["handedness"] = hand['handedness']
+
+        # Index fingertip is landmark 8
+        index_tip_pt = (lms[8][0], lms[8][1])
+        smoothed = self.smooth_cursor(index_tip_pt)
+        result["cursor"] = smoothed
+
+        result["pinching"] = self.detect_pinch(lms)
+        result["two_fingers"] = self.is_two_fingers_raised(lms)
+        result["open_palm"] = self.is_open_palm(lms)
+
+        return result
