@@ -10,14 +10,22 @@ from typing import Optional, Tuple, List, Dict, Any
 
 class ShapeRecognizer:
     @staticmethod
-    def recognize_shape(canvas: np.ndarray, bbox: Tuple[int, int, int, int]) -> str:
+    def recognize_shape(
+        canvas: np.ndarray,
+        bbox: Tuple[int, int, int, int],
+        stroke_points: Optional[List[Tuple[int, int]]] = None,
+    ) -> str:
         """
-        Recognize shape from canvas within bounding box (x_min, y_min, x_max, y_max).
-        Supported shapes: Circle, Square, Rectangle, Triangle, Star, Heart.
+        Recognize a shape from its stroke path when available, otherwise from a raster ROI.
+        Small endpoint gaps and minor tracing bumps are tolerated; ambiguous outlines
+        return Unknown instead of being forced into a likely-wrong category.
         """
         x_min, y_min, x_max, y_max = bbox
         if x_max <= x_min or y_max <= y_min:
             return "Unknown"
+
+        if stroke_points:
+            return ShapeRecognizer._recognize_stroke(stroke_points)
 
         # Crop region of interest from canvas
         roi = canvas[max(0, y_min-10):min(canvas.shape[0], y_max+10),
@@ -27,6 +35,13 @@ class ShapeRecognizer:
 
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         _, thresh = cv2.threshold(gray, 240, 255, cv2.THRESH_BINARY_INV)
+        # Bridge small gaps caused by hand tracking while leaving larger missing
+        # sections open and therefore low-confidence.
+        thresh = cv2.morphologyEx(
+            thresh,
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
+        )
 
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
@@ -38,7 +53,7 @@ class ShapeRecognizer:
             return "Unknown"
 
         perimeter = cv2.arcLength(cnt, True)
-        approx = cv2.approxPolyDP(cnt, 0.025 * perimeter, True)
+        approx = cv2.approxPolyDP(cnt, 0.04 * perimeter, True)
         vertices = len(approx)
 
         # Bounding rect metrics
@@ -52,27 +67,81 @@ class ShapeRecognizer:
         # Circularity
         circularity = (4 * np.pi * area) / (perimeter * perimeter) if perimeter > 0 else 0
 
-        # Decision heuristics (prioritize polygons/vertices before strict circle circularity)
-        if vertices == 3:
+        hull_approx = cv2.approxPolyDP(hull, 0.04 * cv2.arcLength(hull, True), True)
+        hull_vertices = len(hull_approx)
+
+        if hull_vertices == 3 and solidity > 0.75:
             return "Triangle"
-        elif vertices == 4:
-            if 0.8 <= aspect_ratio <= 1.25 and 0.75 <= extent <= 1.0:
+        elif hull_vertices == 4 and solidity > 0.75:
+            if 0.78 <= aspect_ratio <= 1.28:
                 return "Square"
-            else:
-                return "Rectangle"
-        elif circularity > 0.82 and vertices > 5:
-            return "Circle"
-        elif vertices >= 7 and solidity < 0.85:
-            if circularity < 0.5:
-                return "Star"
-            else:
-                return "Heart"
-        elif solidity < 0.75:
-            return "Star"
-        else:
-            if 0.82 <= aspect_ratio <= 1.2 and circularity > 0.75:
-                return "Circle"
             return "Rectangle"
+        elif circularity > 0.78 and hull_vertices > 5:
+            return "Circle"
+        elif vertices >= 8 and solidity < 0.78:
+            if circularity < 0.52:
+                return "Star"
+            elif circularity > 0.52:
+                return "Heart"
+        return "Unknown"
+
+    @staticmethod
+    def _recognize_stroke(stroke_points: List[Tuple[int, int]]) -> str:
+        points = np.asarray(stroke_points, dtype=np.float32).reshape(-1, 2)
+        if len(points) < 8:
+            return "Unknown"
+
+        # Drop nearly duplicate samples from a hand held still.
+        filtered = [points[0]]
+        for point in points[1:]:
+            if np.linalg.norm(point - filtered[-1]) >= 2.0:
+                filtered.append(point)
+        points = np.asarray(filtered, dtype=np.float32)
+        if len(points) < 8:
+            return "Unknown"
+
+        x_min, y_min = points.min(axis=0)
+        x_max, y_max = points.max(axis=0)
+        width = float(x_max - x_min)
+        height = float(y_max - y_min)
+        diagonal = float(np.hypot(width, height))
+        if diagonal < 24:
+            return "Unknown"
+
+        endpoint_gap = float(np.linalg.norm(points[0] - points[-1]))
+        if endpoint_gap > max(12.0, diagonal * 0.16):
+            return "Unknown"
+
+        contour = np.round(points).astype(np.int32).reshape(-1, 1, 2)
+        perimeter = cv2.arcLength(contour, False) + endpoint_gap
+        if perimeter <= 0:
+            return "Unknown"
+        closed_points = np.vstack([points, points[0]])
+        closed_contour = np.round(closed_points).astype(np.int32).reshape(-1, 1, 2)
+        approx = cv2.approxPolyDP(closed_contour, max(3.0, 0.035 * perimeter), True)
+        vertices = len(approx)
+
+        hull = cv2.convexHull(closed_contour)
+        hull_perimeter = cv2.arcLength(hull, True)
+        hull_approx = cv2.approxPolyDP(hull, max(3.0, 0.035 * hull_perimeter), True)
+        hull_vertices = len(hull_approx)
+        area = cv2.contourArea(closed_contour)
+        hull_area = cv2.contourArea(hull)
+        solidity = area / hull_area if hull_area > 0 else 0.0
+        aspect_ratio = width / height if height > 0 else 1.0
+        circularity = (4.0 * np.pi * area) / (perimeter * perimeter)
+
+        # The convex hull suppresses small bumps and retraced marks while the
+        # original path vertex count distinguishes concave stars and hearts.
+        if hull_vertices == 3 and vertices <= 8 and solidity > 0.50:
+            return "Triangle"
+        if hull_vertices == 4 and vertices <= 9 and solidity > 0.55:
+            return "Square" if 0.78 <= aspect_ratio <= 1.28 else "Rectangle"
+        if circularity > 0.72 and 0.72 <= aspect_ratio <= 1.38 and hull_vertices >= 5:
+            return "Circle"
+        if vertices >= 8 and hull_vertices in (4, 5, 6) and solidity < 0.76:
+            return "Star" if circularity < 0.52 else "Heart"
+        return "Unknown"
 
 class HandwritingRecognizer:
     def __init__(self):

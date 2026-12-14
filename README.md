@@ -114,7 +114,12 @@ release, then press **Enter** (or pinch the **Convert** toolbar button). AirCanv
 recognizes and replaces the latest completed stroke with a clean shape; earlier
 drawings are left in place. Press **P** to return to Pen mode and **T** for Text
 mode. **E** toggles the eraser. To finish a stroke, separate your thumb and index
-finger; the red cursor follows their midpoint while pinching.
+finger; the red cursor follows their midpoint while pinching. Toolbar buttons accept
+either a mouse click or one pinch over the button; release before the next pinch click.
+
+In Text mode, write one word or line using one or more pinch strokes, then convert.
+Only those new Text-mode strokes are sent to OCR; previous drawings and recognized
+output are not included in the next conversion.
 
 ---
 

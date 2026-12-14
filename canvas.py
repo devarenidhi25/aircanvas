@@ -52,11 +52,13 @@ class CanvasManager:
         self.current_stroke: List[Tuple[int, int]] = []
         self._stroke_base_canvas: Optional[np.ndarray] = None
         self._stroke_is_eraser = False
+        self._stroke_is_text = False
         self._stroke_brush_size = self.current_brush_size
         self.last_completed_stroke: List[Tuple[int, int]] = []
         self._last_stroke_base_canvas: Optional[np.ndarray] = None
         self._last_stroke_brush_size = self.current_brush_size
         self._last_stroke_is_eraser = False
+        self._pending_text_strokes: List[Tuple[List[Tuple[int, int]], int]] = []
 
         # Undo / Redo history stored as snapshots or instruction lists
         # To be memory-efficient and reliable, store copies of the canvas or stroke commands.
@@ -87,10 +89,11 @@ class CanvasManager:
     def toggle_eraser(self):
         self.is_eraser = not self.is_eraser
 
-    def start_stroke(self, pt: Tuple[int, int]):
+    def start_stroke(self, pt: Tuple[int, int], text_mode: bool = False):
         self.current_stroke = [pt]
         self._stroke_base_canvas = self.canvas.copy()
         self._stroke_is_eraser = self.is_eraser
+        self._stroke_is_text = text_mode
         self._stroke_brush_size = self.current_brush_size
 
     def continue_stroke(self, pt: Tuple[int, int]):
@@ -113,6 +116,8 @@ class CanvasManager:
             self._last_stroke_base_canvas = self._stroke_base_canvas
             self._last_stroke_brush_size = self._stroke_brush_size
             self._last_stroke_is_eraser = self._stroke_is_eraser
+            if self._stroke_is_text and not self._stroke_is_eraser:
+                self._pending_text_strokes.append((self.current_stroke.copy(), self._stroke_brush_size))
             self._save_state_to_history()
             self.current_stroke = []
             self._stroke_base_canvas = None
@@ -144,6 +149,30 @@ class CanvasManager:
             cv2.polylines(stroke_canvas, [points], False, (0, 0, 0), thickness, cv2.LINE_AA)
         return stroke_canvas
 
+    def text_recognition_input(self, padding: int = 12) -> Optional[Tuple[np.ndarray, Tuple[int, int, int, int]]]:
+        """Build an isolated white canvas and bounds for Text-mode strokes since last conversion."""
+        if not self._pending_text_strokes:
+            return None
+
+        all_points = [point for points, _ in self._pending_text_strokes for point in points]
+        x_min = max(0, min(point[0] for point in all_points) - padding)
+        y_min = max(0, min(point[1] for point in all_points) - padding)
+        x_max = min(self.width - 1, max(point[0] for point in all_points) + padding)
+        y_max = min(self.height - 1, max(point[1] for point in all_points) + padding)
+
+        text_canvas = np.full_like(self.canvas, 255)
+        for points, brush_size in self._pending_text_strokes:
+            stroke = np.asarray(points, dtype=np.int32)
+            if len(stroke) == 1:
+                cv2.circle(text_canvas, tuple(stroke[0]), max(1, brush_size // 2), (0, 0, 0), -1, cv2.LINE_AA)
+            else:
+                cv2.polylines(text_canvas, [stroke], False, (0, 0, 0), max(brush_size, 1), cv2.LINE_AA)
+        return text_canvas, (x_min, y_min, x_max, y_max)
+
+    def clear_text_recognition_input(self):
+        """Start a new Text-mode recognition group."""
+        self._pending_text_strokes.clear()
+
     def replace_latest_stroke_with_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):
         """Replace the most recent sketch with its recognized clean shape."""
         if not self.last_completed_stroke or self._last_stroke_base_canvas is None:
@@ -165,6 +194,7 @@ class CanvasManager:
             self.canvas = self.undo_stack[-1].copy()
             self.last_completed_stroke = []
             self._last_stroke_base_canvas = None
+            self.clear_text_recognition_input()
 
     def redo(self):
         if self.redo_stack:
@@ -173,11 +203,13 @@ class CanvasManager:
             self.canvas = state.copy()
             self.last_completed_stroke = []
             self._last_stroke_base_canvas = None
+            self.clear_text_recognition_input()
 
     def clear(self):
         self.canvas[:] = (255, 255, 255)
         self.last_completed_stroke = []
         self._last_stroke_base_canvas = None
+        self.clear_text_recognition_input()
         self._save_state_to_history()
 
     def draw_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):

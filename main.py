@@ -23,21 +23,65 @@ def convert_current_mode(app_mode, canvas, shape_recognizer, ocr_recognizer, wid
             print("[INFO] Draw and release a shape before converting.")
             return
 
-        recognized_shape = shape_recognizer.recognize_shape(recognition_canvas, bbox)
+        recognized_shape = shape_recognizer.recognize_shape(
+            recognition_canvas, bbox, stroke_points=canvas.last_completed_stroke
+        )
         print(f"[INFO] Recognized shape: {recognized_shape}")
         if recognized_shape != "Unknown":
             canvas.replace_latest_stroke_with_shape(recognized_shape, bbox)
         else:
             print("[INFO] Shape not recognized. Try drawing a larger, clearer outline.")
     elif app_mode == "Text":
-        bbox = (100, 150, width - 100, height - 100)
-        recognized_text = ocr_recognizer.recognize(canvas.canvas, bbox)
+        text_input = canvas.text_recognition_input()
+        if text_input is None:
+            print("[INFO] Draw a word or line in Text mode before converting.")
+            return
+        text_canvas, bbox = text_input
+        recognized_text = ocr_recognizer.recognize(text_canvas, bbox)
+        canvas.clear_text_recognition_input()
         print(f"[INFO] Recognized text: {recognized_text}")
         if recognized_text.startswith("[OCR Unavailable"):
             print("[INFO] Install OCR support with: python -m pip install -r requirements-ocr.txt")
             print("[INFO] Then download the model once with: python setup_models.py --ocr")
         elif recognized_text and not recognized_text.startswith("[Recognition Error"):
             canvas.draw_text(recognized_text, (200, 300))
+
+
+def activate_toolbar_button(button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height):
+    """Apply one toolbar action and return the current mode."""
+    if button is None:
+        return app_mode
+
+    bname = button["name"]
+    btype = button["type"]
+    if btype == "mode":
+        app_mode = bname
+        canvas.is_eraser = False
+        if app_mode == "Text":
+            canvas.clear_text_recognition_input()
+        print(f"[INFO] Mode switched to: {app_mode}")
+    elif btype == "action":
+        if bname == "Eraser":
+            canvas.toggle_eraser()
+            print(f"[INFO] Eraser toggled: {canvas.is_eraser}")
+        elif bname == "Undo":
+            canvas.undo()
+        elif bname == "Redo":
+            canvas.redo()
+        elif bname == "Clear":
+            canvas.clear()
+        elif bname == "Save":
+            saved_path = canvas.save_drawing()
+            print(f"[INFO] Drawing saved to: {saved_path}")
+        elif bname == "Convert":
+            convert_current_mode(app_mode, canvas, shape_recognizer, ocr_recognizer, width, height)
+    elif btype == "color":
+        canvas.set_color(bname)
+        print(f"[INFO] Color selected: {bname}")
+    elif btype == "size":
+        canvas.set_brush_size(bname)
+        print(f"[INFO] Brush size: {bname}")
+    return app_mode
 
 
 def main():
@@ -75,6 +119,9 @@ def main():
     fps_counter = 0
     current_fps = 0.0
 
+    cv2.namedWindow("AirCanvas", cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback("AirCanvas", ui.handle_mouse_event)
+
     while True:
         ret, frame = cap.read()
         if not ret:
@@ -96,6 +143,7 @@ def main():
         gesture_state = gestures.analyze_gestures(hands_data)
         cursor = gesture_state["cursor"]
         pinching = gesture_state["pinching"]
+        pinch_started = gesture_state["pinch_started"]
         open_palm = gesture_state["open_palm"]
 
         # A stroke is active only while a pinched hand is in the drawing area.
@@ -106,45 +154,20 @@ def main():
         if canvas.current_stroke and not drawing_gesture:
             canvas.end_stroke()
 
-        # 3. Handle Toolbar & Drawing Interactions
-        if cursor and pinching:
-            # Check if pinching over toolbar
-            if cursor[1] <= ui.toolbar_height:
-                if gestures.can_trigger_action():
-                    clicked_btn = ui.check_button_click(cursor)
-                    if clicked_btn:
-                        bname = clicked_btn["name"]
-                        btype = clicked_btn["type"]
-                        if btype == "mode":
-                            app_mode = bname
-                            canvas.is_eraser = False
-                            print(f"[INFO] Mode switched to: {app_mode}")
-                        elif btype == "action":
-                            if bname == "Eraser":
-                                canvas.toggle_eraser()
-                                print(f"[INFO] Eraser toggled: {canvas.is_eraser}")
-                            elif bname == "Undo":
-                                canvas.undo()
-                            elif bname == "Redo":
-                                canvas.redo()
-                            elif bname == "Clear":
-                                canvas.clear()
-                            elif bname == "Save":
-                                saved_path = canvas.save_drawing()
-                                print(f"[INFO] Drawing saved to: {saved_path}")
-                            elif bname == "Convert":
-                                convert_current_mode(
-                                    app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
-                                )
-                        elif btype == "color":
-                            canvas.set_color(bname)
-                            print(f"[INFO] Color selected: {bname}")
-                        elif btype == "size":
-                            canvas.set_brush_size(bname)
-                            print(f"[INFO] Brush size: {bname}")
+        # Toolbar actions are one-shot for each pinch. Mouse clicks use the same path.
+        mouse_button = ui.consume_mouse_click()
+        if mouse_button:
+            app_mode = activate_toolbar_button(
+                mouse_button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
+            )
+        if pinch_started and cursor and cursor[1] <= ui.toolbar_height:
+            pinch_button = ui.check_button_click(cursor)
+            app_mode = activate_toolbar_button(
+                pinch_button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
+            )
         if drawing_gesture:
             if not canvas.current_stroke:
-                canvas.start_stroke(cursor)
+                canvas.start_stroke(cursor, text_mode=(app_mode == "Text"))
             else:
                 canvas.continue_stroke(cursor)
 
@@ -193,6 +216,7 @@ def main():
         elif key in [ord('t'), ord('T')]:
             app_mode = "Text"
             canvas.is_eraser = False
+            canvas.clear_text_recognition_input()
         elif key in [ord('e'), ord('E')]:
             canvas.toggle_eraser()
         elif key in [ord('c'), ord('C')]:

@@ -3,8 +3,6 @@
 gestures.py - Rule-based gesture recognition, cursor smoothing, and debouncing for AirCanvas.
 """
 
-import math
-import time
 import numpy as np
 from typing import List, Tuple, Dict, Any, Optional
 
@@ -17,10 +15,6 @@ class GestureRecognizer:
         self.is_pinching = False
         self.pinch_activate_thresh = 0.12  # Fraction of hand scale
         self.pinch_release_thresh = 0.18   # Fraction of hand scale
-
-        # Gesture timing / debouncing
-        self.last_action_time = 0.0
-        self.cooldown = 0.4  # seconds
 
         # Gesture hold timers for mode switches
         self.two_fingers_start_time = 0.0
@@ -93,19 +87,12 @@ class GestureRecognizer:
         )
         return fingers_up
 
-    def can_trigger_action(self) -> bool:
-        """Check cooldown to prevent rapid multi-triggering on toolbar buttons."""
-        current_time = time.time()
-        if current_time - self.last_action_time > self.cooldown:
-            self.last_action_time = current_time
-            return True
-        return False
-
     def analyze_gestures(self, hands_data: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
         """
         Analyze hand tracking data and return current gesture state:
         - cursor: smoothed index fingertip or thumb-index midpoint while pinching
         - pinching: boolean
+        - pinch_started: one-frame rising edge for a new pinch
         - two_fingers: boolean
         - open_palm: boolean
         - handedness: string
@@ -113,6 +100,7 @@ class GestureRecognizer:
         result = {
             "cursor": None,
             "pinching": False,
+            "pinch_started": False,
             "two_fingers": False,
             "open_palm": False,
             "handedness": "Right"
@@ -127,7 +115,9 @@ class GestureRecognizer:
         lms = hand['landmarks']
         result["handedness"] = hand['handedness']
 
+        was_pinching = self.is_pinching
         result["pinching"] = self.detect_pinch(lms)
+        result["pinch_started"] = result["pinching"] and not was_pinching
         # The midpoint gives a stable, orientation-independent target while
         # pinching. Use the index tip for normal cursor movement and toolbar aim.
         if result["pinching"]:

@@ -15,6 +15,7 @@ class UIManager:
         # Define toolbar layout
         self.toolbar_height = 90
         self.buttons = []
+        self._mouse_click_point: Optional[Tuple[int, int]] = None
         self._init_buttons()
 
     def _init_buttons(self):
@@ -76,6 +77,17 @@ class UIManager:
             if bx <= x <= bx + bw and by <= y <= by + bh:
                 return btn
         return None
+
+    def handle_mouse_event(self, event: int, x: int, y: int, flags: int = 0, param: Any = None):
+        """Record a single left-button press for the main loop to process."""
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self._mouse_click_point = (x, y)
+
+    def consume_mouse_click(self) -> Optional[Dict[str, str]]:
+        """Return and clear the toolbar button selected by the latest mouse press."""
+        point = self._mouse_click_point
+        self._mouse_click_point = None
+        return self.check_button_click(point) if point is not None else None
 
     def draw_ui(self, frame: np.ndarray, app_state: Dict[str, Any]) -> np.ndarray:
         """

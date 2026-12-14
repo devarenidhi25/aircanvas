@@ -45,5 +45,21 @@ class TestGestureRecognizer(unittest.TestCase):
         pinching = self.recognizer.detect_pinch(landmarks)
         self.assertTrue(pinching)
 
+    def test_pinching_produces_one_start_edge_until_released(self):
+        landmarks = [(0, 0, 0)] * 21
+        landmarks[0] = (0, 0, 0)
+        landmarks[9] = (0, 100, 0)
+        landmarks[4] = (50, 50, 0)
+        landmarks[8] = (52, 52, 0)
+        hand = {"landmarks": landmarks, "handedness": "Right"}
+
+        self.assertTrue(self.recognizer.analyze_gestures([hand])["pinch_started"])
+        self.assertFalse(self.recognizer.analyze_gestures([hand])["pinch_started"])
+
+        landmarks[8] = (100, 100, 0)
+        self.assertFalse(self.recognizer.analyze_gestures([hand])["pinching"])
+        landmarks[8] = (52, 52, 0)
+        self.assertTrue(self.recognizer.analyze_gestures([hand])["pinch_started"])
+
 if __name__ == "__main__":
     unittest.main()
