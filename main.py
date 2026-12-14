@@ -14,6 +14,32 @@ from canvas import CanvasManager, BRUSH_SIZES
 from ui import UIManager
 from recognition import ShapeRecognizer, HandwritingRecognizer
 
+
+def convert_current_mode(app_mode, canvas, shape_recognizer, ocr_recognizer, width, height):
+    if app_mode == "Shape":
+        bbox = canvas.latest_stroke_bbox(padding=8)
+        recognition_canvas = canvas.latest_stroke_recognition_canvas()
+        if bbox is None or recognition_canvas is None:
+            print("[INFO] Draw and release a shape before converting.")
+            return
+
+        recognized_shape = shape_recognizer.recognize_shape(recognition_canvas, bbox)
+        print(f"[INFO] Recognized shape: {recognized_shape}")
+        if recognized_shape != "Unknown":
+            canvas.replace_latest_stroke_with_shape(recognized_shape, bbox)
+        else:
+            print("[INFO] Shape not recognized. Try drawing a larger, clearer outline.")
+    elif app_mode == "Text":
+        bbox = (100, 150, width - 100, height - 100)
+        recognized_text = ocr_recognizer.recognize(canvas.canvas, bbox)
+        print(f"[INFO] Recognized text: {recognized_text}")
+        if recognized_text.startswith("[OCR Unavailable"):
+            print("[INFO] Install OCR support with: python -m pip install -r requirements-ocr.txt")
+            print("[INFO] Then download the model once with: python setup_models.py --ocr")
+        elif recognized_text and not recognized_text.startswith("[Recognition Error"):
+            canvas.draw_text(recognized_text, (200, 300))
+
+
 def main():
     print("=== Starting AirCanvas ===")
     width, height = 1280, 720
@@ -41,10 +67,10 @@ def main():
     print("  - Click toolbar buttons by pinching over them")
     print("  - Keyboard shortcuts: Q/Esc (Quit), P (Pen), G (Shape), T (Text), E (Eraser)")
     print("    C (Clear), Z (Undo), Y (Redo), S (Save), Enter (Convert), L (Toggle Landmarks)")
+    print("[INFO] Text conversion is optional; press Enter in Text mode after OCR setup.")
 
     app_mode = "Pen"  # Pen, Shape, Text
     show_landmarks = True
-    last_pinch_state = False
     fps_time = time.time()
     fps_counter = 0
     current_fps = 0.0
@@ -71,6 +97,14 @@ def main():
         cursor = gesture_state["cursor"]
         pinching = gesture_state["pinching"]
         open_palm = gesture_state["open_palm"]
+
+        # A stroke is active only while a pinched hand is in the drawing area.
+        # Finalize it immediately on release, hand loss, open palm, or toolbar entry.
+        drawing_gesture = bool(
+            cursor and pinching and cursor[1] > ui.toolbar_height and not open_palm
+        )
+        if canvas.current_stroke and not drawing_gesture:
+            canvas.end_stroke()
 
         # 3. Handle Toolbar & Drawing Interactions
         if cursor and pinching:
@@ -99,36 +133,20 @@ def main():
                                 saved_path = canvas.save_drawing()
                                 print(f"[INFO] Drawing saved to: {saved_path}")
                             elif bname == "Convert":
-                                # Handle conversion
-                                bbox = (100, 150, width - 100, height - 100)
-                                if app_mode == "Shape":
-                                    recognized_shape = shape_recognizer.recognize_shape(canvas.canvas, bbox)
-                                    print(f"[INFO] Recognized shape: {recognized_shape}")
-                                    if recognized_shape != "Unknown":
-                                        canvas.draw_shape(recognized_shape, bbox)
-                                elif app_mode == "Text":
-                                    recognized_text = ocr_recognizer.recognize(canvas.canvas, bbox)
-                                    print(f"[INFO] Recognized text: {recognized_text}")
-                                    if recognized_text:
-                                        canvas.draw_text(recognized_text, (200, 300))
+                                convert_current_mode(
+                                    app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
+                                )
                         elif btype == "color":
                             canvas.set_color(bname)
                             print(f"[INFO] Color selected: {bname}")
                         elif btype == "size":
                             canvas.set_brush_size(bname)
                             print(f"[INFO] Brush size: {bname}")
+        if drawing_gesture:
+            if not canvas.current_stroke:
+                canvas.start_stroke(cursor)
             else:
-                # Drawing area interaction
-                if not open_palm:
-                    if not last_pinch_state:
-                        canvas.start_stroke(cursor)
-                    else:
-                        canvas.continue_stroke(cursor)
-        else:
-            if last_pinch_state:
-                canvas.end_stroke()
-
-        last_pinch_state = pinching if cursor and cursor[1] > ui.toolbar_height else False
+                canvas.continue_stroke(cursor)
 
         # 4. Canvas Compositing
         display_frame = canvas.composite(frame)
@@ -145,6 +163,7 @@ def main():
             "is_eraser": canvas.is_eraser,
             "tracking": tracking_active,
             "pinching": pinching,
+            "drawing": drawing_gesture,
             "cursor": cursor
         }
         display_frame = ui.draw_ui(display_frame, app_state)
@@ -198,17 +217,11 @@ def main():
             if idx > 0:
                 canvas.set_brush_size(sizes[idx - 1])
         elif key == 13:  # Enter key
-            bbox = (100, 150, width - 100, height - 100)
-            if app_mode == "Shape":
-                sh = shape_recognizer.recognize_shape(canvas.canvas, bbox)
-                print(f"[INFO] Recognized shape: {sh}")
-                if sh != "Unknown":
-                    canvas.draw_shape(sh, bbox)
-            elif app_mode == "Text":
-                txt = ocr_recognizer.recognize(canvas.canvas, bbox)
-                print(f"[INFO] Recognized text: {txt}")
-                if txt:
-                    canvas.draw_text(txt, (200, 300))
+            if canvas.current_stroke:
+                canvas.end_stroke()
+            convert_current_mode(
+                app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
+            )
 
     # Cleanup
     cap.release()

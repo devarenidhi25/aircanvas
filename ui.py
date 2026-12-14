@@ -5,7 +5,7 @@ ui.py - Virtual toolbar rendering, button hitboxes, status overlays, and UI feed
 
 import cv2
 import numpy as np
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Tuple, Any, Optional
 
 class UIManager:
     def __init__(self, width: int = 1280, height: int = 720):
@@ -141,9 +141,12 @@ class UIManager:
         cv2.rectangle(frame, (0, status_y), (self.width, self.height), (20, 20, 20), -1)
 
         tracking_status = "Active" if app_state.get("tracking", False) else "Searching..."
-        pinching_status = "DRAWING" if app_state.get("pinching", False) else "Ready"
-        if is_eraser:
+        pinching = app_state.get("pinching", False)
+        drawing = app_state.get("drawing", pinching)
+        if is_eraser and drawing:
             pinching_status = "ERASING"
+        else:
+            pinching_status = "DRAWING" if drawing else "Ready"
 
         status_text = f"Mode: {current_mode} | Color: {current_color} | Size: {current_size} | Status: {pinching_status} | Hand: {tracking_status} | Q: Quit"
         cv2.putText(frame, status_text, (15, status_y + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (220, 220, 220), 1, cv2.LINE_AA)

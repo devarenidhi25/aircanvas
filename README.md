@@ -88,6 +88,11 @@ python -m pip install -r requirements-ocr.txt
 python setup_models.py --ocr
 ```
 
+You only need to do the OCR setup once. After it finishes, switch to **Text** mode,
+write using separate pinch-and-release strokes, then press **Enter** to recognize
+the handwriting. Without the optional packages and model, Text mode still lets you
+draw, but conversion reports that OCR is unavailable.
+
 ---
 
 ## Running the Application
@@ -96,6 +101,20 @@ Launch AirCanvas:
 ```bash
 python main.py
 ```
+
+On Windows, from Anaconda Prompt or PowerShell, activate the environment and run:
+```powershell
+conda activate aircanvas
+cd C:\Users\Nidhi\AirCanvas
+python main.py
+```
+
+In the app, press **G** to select Shape mode. Draw one rough outline with a pinch,
+release, then press **Enter** (or pinch the **Convert** toolbar button). AirCanvas
+recognizes and replaces the latest completed stroke with a clean shape; earlier
+drawings are left in place. Press **P** to return to Pen mode and **T** for Text
+mode. **E** toggles the eraser. To finish a stroke, separate your thumb and index
+finger; the red cursor follows their midpoint while pinching.
 
 ---
 
@@ -112,9 +131,9 @@ python -m unittest discover -s tests -v
 
 | Gesture / Shortcut | Action |
 | :--- | :--- |
-| **Index Finger Movement** | Move virtual cursor |
-| **Thumb-Index Pinch** | Start drawing / Click toolbar button |
-| **Release Pinch** | Stop drawing |
+| **Index Finger Movement** | Move the cursor when not pinching |
+| **Thumb-Index Pinch** | Draw at the thumb-index midpoint / Click toolbar button |
+| **Separate Thumb and Index** | Stop the current stroke |
 | **Q or Esc** | Quit application |
 | **P** | Pen mode |
 | **G** | Shape mode |

@@ -4,6 +4,7 @@ canvas.py - Drawing layer management, undo/redo, colors, shapes, text, and compo
 """
 
 import cv2
+import math
 import numpy as np
 from datetime import datetime
 from pathlib import Path
@@ -49,6 +50,13 @@ class CanvasManager:
 
         # Stroke tracking
         self.current_stroke: List[Tuple[int, int]] = []
+        self._stroke_base_canvas: Optional[np.ndarray] = None
+        self._stroke_is_eraser = False
+        self._stroke_brush_size = self.current_brush_size
+        self.last_completed_stroke: List[Tuple[int, int]] = []
+        self._last_stroke_base_canvas: Optional[np.ndarray] = None
+        self._last_stroke_brush_size = self.current_brush_size
+        self._last_stroke_is_eraser = False
 
         # Undo / Redo history stored as snapshots or instruction lists
         # To be memory-efficient and reliable, store copies of the canvas or stroke commands.
@@ -81,6 +89,9 @@ class CanvasManager:
 
     def start_stroke(self, pt: Tuple[int, int]):
         self.current_stroke = [pt]
+        self._stroke_base_canvas = self.canvas.copy()
+        self._stroke_is_eraser = self.is_eraser
+        self._stroke_brush_size = self.current_brush_size
 
     def continue_stroke(self, pt: Tuple[int, int]):
         if not self.current_stroke:
@@ -98,23 +109,75 @@ class CanvasManager:
 
     def end_stroke(self):
         if self.current_stroke:
+            self.last_completed_stroke = self.current_stroke.copy()
+            self._last_stroke_base_canvas = self._stroke_base_canvas
+            self._last_stroke_brush_size = self._stroke_brush_size
+            self._last_stroke_is_eraser = self._stroke_is_eraser
             self._save_state_to_history()
             self.current_stroke = []
+            self._stroke_base_canvas = None
+
+    def latest_stroke_bbox(self, padding: int = 0) -> Optional[Tuple[int, int, int, int]]:
+        """Return the bounds of the most recently completed, non-eraser stroke."""
+        if not self.last_completed_stroke or self._last_stroke_is_eraser:
+            return None
+
+        xs = [point[0] for point in self.last_completed_stroke]
+        ys = [point[1] for point in self.last_completed_stroke]
+        x_min = max(0, min(xs) - padding)
+        y_min = max(0, min(ys) - padding)
+        x_max = min(self.width - 1, max(xs) + padding)
+        y_max = min(self.height - 1, max(ys) + padding)
+        return x_min, y_min, x_max, y_max
+
+    def latest_stroke_recognition_canvas(self) -> Optional[np.ndarray]:
+        """Render only the latest stroke in black on white for shape recognition."""
+        if not self.last_completed_stroke or self._last_stroke_is_eraser:
+            return None
+
+        stroke_canvas = np.full_like(self.canvas, 255)
+        points = np.asarray(self.last_completed_stroke, dtype=np.int32)
+        thickness = max(self._last_stroke_brush_size, 1)
+        if len(points) == 1:
+            cv2.circle(stroke_canvas, tuple(points[0]), max(1, thickness // 2), (0, 0, 0), -1, cv2.LINE_AA)
+        else:
+            cv2.polylines(stroke_canvas, [points], False, (0, 0, 0), thickness, cv2.LINE_AA)
+        return stroke_canvas
+
+    def replace_latest_stroke_with_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):
+        """Replace the most recent sketch with its recognized clean shape."""
+        if not self.last_completed_stroke or self._last_stroke_base_canvas is None:
+            return
+
+        self.canvas = self._last_stroke_base_canvas.copy()
+        # The sketch is the current history entry; make undo restore the canvas
+        # from before that sketch, then let draw_shape save the clean result.
+        if self.undo_stack:
+            self.undo_stack[-1] = self.canvas.copy()
+        self.draw_shape(shape_type, bbox)
+        self.last_completed_stroke = []
+        self._last_stroke_base_canvas = None
 
     def undo(self):
         if len(self.undo_stack) > 1:
             current = self.undo_stack.pop()
             self.redo_stack.append(current)
             self.canvas = self.undo_stack[-1].copy()
+            self.last_completed_stroke = []
+            self._last_stroke_base_canvas = None
 
     def redo(self):
         if self.redo_stack:
             state = self.redo_stack.pop()
             self.undo_stack.append(state)
             self.canvas = state.copy()
+            self.last_completed_stroke = []
+            self._last_stroke_base_canvas = None
 
     def clear(self):
         self.canvas[:] = (255, 255, 255)
+        self.last_completed_stroke = []
+        self._last_stroke_base_canvas = None
         self._save_state_to_history()
 
     def draw_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):
@@ -170,11 +233,15 @@ class CanvasManager:
             cv2.polylines(self.canvas, [pts], isClosed=True, color=color, thickness=thickness, lineType=cv2.LINE_AA)
 
         self._save_state_to_history()
+        self.last_completed_stroke = []
+        self._last_stroke_base_canvas = None
 
     def draw_text(self, text: str, origin: Tuple[int, int]):
         """Render recognized text onto the canvas."""
         cv2.putText(self.canvas, text, origin, cv2.FONT_HERSHEY_SIMPLEX, 1.2, self.current_color, 3, cv2.LINE_AA)
         self._save_state_to_history()
+        self.last_completed_stroke = []
+        self._last_stroke_base_canvas = None
 
     def save_drawing(self, output_dir: Optional[Path] = None) -> str:
         if output_dir is None:

@@ -9,7 +9,7 @@ import numpy as np
 from typing import List, Tuple, Dict, Any, Optional
 
 class GestureRecognizer:
-    def __init__(self, smoothing_alpha: float = 0.5):
+    def __init__(self, smoothing_alpha: float = 0.35):
         self.alpha = smoothing_alpha
         self.smoothed_cursor: Optional[Tuple[int, int]] = None
 
@@ -104,7 +104,7 @@ class GestureRecognizer:
     def analyze_gestures(self, hands_data: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
         """
         Analyze hand tracking data and return current gesture state:
-        - cursor: (x, y) smoothed coordinates of index fingertip
+        - cursor: smoothed index fingertip or thumb-index midpoint while pinching
         - pinching: boolean
         - two_fingers: boolean
         - open_palm: boolean
@@ -127,12 +127,20 @@ class GestureRecognizer:
         lms = hand['landmarks']
         result["handedness"] = hand['handedness']
 
-        # Index fingertip is landmark 8
-        index_tip_pt = (lms[8][0], lms[8][1])
-        smoothed = self.smooth_cursor(index_tip_pt)
-        result["cursor"] = smoothed
-
         result["pinching"] = self.detect_pinch(lms)
+        # The midpoint gives a stable, orientation-independent target while
+        # pinching. Use the index tip for normal cursor movement and toolbar aim.
+        if result["pinching"]:
+            thumb_tip = lms[4]
+            index_tip = lms[8]
+            cursor_pt = (
+                int((thumb_tip[0] + index_tip[0]) / 2),
+                int((thumb_tip[1] + index_tip[1]) / 2),
+            )
+        else:
+            cursor_pt = (lms[8][0], lms[8][1])
+        result["cursor"] = self.smooth_cursor(cursor_pt)
+
         result["two_fingers"] = self.is_two_fingers_raised(lms)
         result["open_palm"] = self.is_open_palm(lms)
 
