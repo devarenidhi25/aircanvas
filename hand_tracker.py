@@ -19,7 +19,7 @@ except ImportError:
     MP_AVAILABLE = False
 
 class HandTracker:
-    def __init__(self, model_path: Optional[str] = None, num_hands: int = 1, min_detection_confidence: float = 0.5, min_tracking_confidence: float = 0.5):
+    def __init__(self, model_path: Optional[str] = None, num_hands: int = 1, min_detection_confidence: float = 0.45, min_tracking_confidence: float = 0.45):
         self.mp_available = MP_AVAILABLE
         self.detector = None
         self.latest_results = None

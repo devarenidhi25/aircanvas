@@ -109,17 +109,25 @@ cd C:\Users\Nidhi\AirCanvas
 python main.py
 ```
 
-In the app, press **G** to select Shape mode. Draw one rough outline with a pinch,
-release, then press **Enter** (or pinch the **Convert** toolbar button). AirCanvas
-recognizes and replaces the latest completed stroke with a clean shape; earlier
-drawings are left in place. Press **P** to return to Pen mode and **T** for Text
-mode. **E** toggles the eraser. To finish a stroke, separate your thumb and index
-finger; the red cursor follows their midpoint while pinching. Toolbar buttons accept
-either a mouse click or one pinch over the button; release before the next pinch click.
+For drawing, keep your palm facing the camera with thumb and index fingertips visible.
+Touch them gently and move your whole hand; keep the other fingers relaxed. The red
+cursor follows the midpoint of the pinched fingertips. Separate thumb and index to
+lift the virtual pen, then pinch again to continue elsewhere. Keep your hand in frame
+and lit well enough for the camera to see it. A plain background is not required, but
+no camera-based hand tracker can guarantee detection in every lighting or scene.
 
-In Text mode, write one word or line using one or more pinch strokes, then convert.
-Only those new Text-mode strokes are sent to OCR; previous drawings and recognized
-output are not included in the next conversion.
+In **Shape** mode (**G**), draw the outline using one or more pinch strokes, then press
+**Enter** once (or click **Convert** once). Convert replaces the grouped sketch with a
+clean shape. Earlier drawings remain in place. A small gap or tracing bump is allowed;
+an unclear outline is left as drawn. In **Text** mode (**T**), write one word or line
+using multiple strokes, make any corrections, and press **Enter** once. Undo removes
+the last stroke from the current group, and erasing edits its recognition input.
+
+Toolbar buttons accept either a mouse click or one pinch over the button; release before
+the next pinch click. Press **P** for Pen mode and **E** to toggle the eraser.
+
+Only new strokes in the active Text-mode group are sent to OCR; previous drawings and
+recognized output are not included in the next conversion.
 
 ---
 

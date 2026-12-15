@@ -7,7 +7,7 @@ import numpy as np
 from typing import List, Tuple, Dict, Any, Optional
 
 class GestureRecognizer:
-    def __init__(self, smoothing_alpha: float = 0.35):
+    def __init__(self, smoothing_alpha: float = 0.30):
         self.alpha = smoothing_alpha
         self.smoothed_cursor: Optional[Tuple[int, int]] = None
 

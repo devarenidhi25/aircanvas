@@ -53,27 +53,35 @@ class CanvasManager:
         self._stroke_base_canvas: Optional[np.ndarray] = None
         self._stroke_is_eraser = False
         self._stroke_is_text = False
+        self._stroke_mode = "Pen"
         self._stroke_brush_size = self.current_brush_size
         self.last_completed_stroke: List[Tuple[int, int]] = []
         self._last_stroke_base_canvas: Optional[np.ndarray] = None
         self._last_stroke_brush_size = self.current_brush_size
         self._last_stroke_is_eraser = False
         self._pending_text_strokes: List[Tuple[List[Tuple[int, int]], int]] = []
+        self._pending_shape_strokes: List[Dict[str, Any]] = []
+        self._shape_group_base_canvas: Optional[np.ndarray] = None
 
         # Undo / Redo history stored as snapshots or instruction lists
         # To be memory-efficient and reliable, store copies of the canvas or stroke commands.
         # Since canvas is 1280x720x3 (~2.7MB), a bounded history of 10-20 snapshots is very manageable in 8GB RAM.
         self.undo_stack: List[np.ndarray] = []
         self.redo_stack: List[np.ndarray] = []
+        self._undo_tags: List[Optional[Dict[str, Any]]] = []
+        self._redo_tags: List[Optional[Dict[str, Any]]] = []
         self.max_history = 15
 
         self._save_state_to_history()
 
-    def _save_state_to_history(self):
+    def _save_state_to_history(self, tag: Optional[Dict[str, Any]] = None):
         if len(self.undo_stack) >= self.max_history:
             self.undo_stack.pop(0)
+            self._undo_tags.pop(0)
         self.undo_stack.append(self.canvas.copy())
+        self._undo_tags.append(tag)
         self.redo_stack.clear()
+        self._redo_tags.clear()
 
     def set_color(self, color_name: str):
         if color_name in COLORS:
@@ -89,11 +97,14 @@ class CanvasManager:
     def toggle_eraser(self):
         self.is_eraser = not self.is_eraser
 
-    def start_stroke(self, pt: Tuple[int, int], text_mode: bool = False):
+    def start_stroke(self, pt: Tuple[int, int], text_mode: bool = False, shape_mode: bool = False):
         self.current_stroke = [pt]
         self._stroke_base_canvas = self.canvas.copy()
         self._stroke_is_eraser = self.is_eraser
         self._stroke_is_text = text_mode
+        self._stroke_mode = "Text" if text_mode else "Shape" if shape_mode else "Pen"
+        if shape_mode and not self._pending_shape_strokes:
+            self._shape_group_base_canvas = self.canvas.copy()
         self._stroke_brush_size = self.current_brush_size
 
     def continue_stroke(self, pt: Tuple[int, int]):
@@ -105,8 +116,8 @@ class CanvasManager:
         self.current_stroke.append(pt)
 
         # Draw on canvas
-        color = (255, 255, 255) if self.is_eraser else self.current_color
-        thickness = self.current_brush_size * 2 if self.is_eraser else self.current_brush_size
+        color = (255, 255, 255) if self._stroke_is_eraser else self.current_color
+        thickness = self._stroke_brush_size * 2 if self._stroke_is_eraser else self._stroke_brush_size
 
         cv2.line(self.canvas, prev_pt, pt, color, thickness, cv2.LINE_AA)
 
@@ -116,9 +127,17 @@ class CanvasManager:
             self._last_stroke_base_canvas = self._stroke_base_canvas
             self._last_stroke_brush_size = self._stroke_brush_size
             self._last_stroke_is_eraser = self._stroke_is_eraser
-            if self._stroke_is_text and not self._stroke_is_eraser:
-                self._pending_text_strokes.append((self.current_stroke.copy(), self._stroke_brush_size))
-            self._save_state_to_history()
+            event = {
+                "mode": self._stroke_mode,
+                "points": self.current_stroke.copy(),
+                "brush_size": self._stroke_brush_size,
+                "eraser": self._stroke_is_eraser,
+            }
+            if self._stroke_is_text:
+                self._pending_text_strokes.append(event)
+            if self._stroke_mode == "Shape":
+                self._pending_shape_strokes.append(event)
+            self._save_state_to_history({"kind": "stroke", "event": event})
             self.current_stroke = []
             self._stroke_base_canvas = None
 
@@ -149,29 +168,76 @@ class CanvasManager:
             cv2.polylines(stroke_canvas, [points], False, (0, 0, 0), thickness, cv2.LINE_AA)
         return stroke_canvas
 
+    def _render_strokes(self, strokes: List[Dict[str, Any]], padding: int = 12) -> Optional[Tuple[np.ndarray, Tuple[int, int, int, int]]]:
+        if not strokes:
+            return None
+        points = [point for stroke in strokes for point in stroke["points"]]
+        padding += max([stroke["brush_size"] * (2 if stroke["eraser"] else 1) for stroke in strokes] + [1])
+        x_min = max(0, min(point[0] for point in points) - padding)
+        y_min = max(0, min(point[1] for point in points) - padding)
+        x_max = min(self.width - 1, max(point[0] for point in points) + padding)
+        y_max = min(self.height - 1, max(point[1] for point in points) + padding)
+        image = np.full_like(self.canvas, 255)
+        for stroke in strokes:
+            path = np.asarray(stroke["points"], dtype=np.int32)
+            color = (255, 255, 255) if stroke["eraser"] else (0, 0, 0)
+            thickness = max(1, stroke["brush_size"] * (2 if stroke["eraser"] else 1))
+            if len(path) == 1:
+                cv2.circle(image, tuple(path[0]), max(1, thickness // 2), color, -1, cv2.LINE_AA)
+            else:
+                cv2.polylines(image, [path], False, color, thickness, cv2.LINE_AA)
+        return image, (x_min, y_min, x_max, y_max)
+
+    def shape_recognition_input(self):
+        """Return the combined Shape-mode sketch drawn since entering the mode or converting."""
+        return self._render_strokes(self._pending_shape_strokes)
+
+    def clear_shape_recognition_input(self):
+        self._pending_shape_strokes.clear()
+        self._shape_group_base_canvas = None
+
     def text_recognition_input(self, padding: int = 12) -> Optional[Tuple[np.ndarray, Tuple[int, int, int, int]]]:
         """Build an isolated white canvas and bounds for Text-mode strokes since last conversion."""
-        if not self._pending_text_strokes:
-            return None
-
-        all_points = [point for points, _ in self._pending_text_strokes for point in points]
-        x_min = max(0, min(point[0] for point in all_points) - padding)
-        y_min = max(0, min(point[1] for point in all_points) - padding)
-        x_max = min(self.width - 1, max(point[0] for point in all_points) + padding)
-        y_max = min(self.height - 1, max(point[1] for point in all_points) + padding)
-
-        text_canvas = np.full_like(self.canvas, 255)
-        for points, brush_size in self._pending_text_strokes:
-            stroke = np.asarray(points, dtype=np.int32)
-            if len(stroke) == 1:
-                cv2.circle(text_canvas, tuple(stroke[0]), max(1, brush_size // 2), (0, 0, 0), -1, cv2.LINE_AA)
-            else:
-                cv2.polylines(text_canvas, [stroke], False, (0, 0, 0), max(brush_size, 1), cv2.LINE_AA)
-        return text_canvas, (x_min, y_min, x_max, y_max)
+        return self._render_strokes(self._pending_text_strokes, padding=padding)
 
     def clear_text_recognition_input(self):
         """Start a new Text-mode recognition group."""
         self._pending_text_strokes.clear()
+
+    def _remove_pending_event(self, event: Optional[Dict[str, Any]]):
+        if not event:
+            return
+        target = self._pending_shape_strokes if event["mode"] == "Shape" else self._pending_text_strokes if event["mode"] == "Text" else None
+        if target is not None:
+            for index in range(len(target) - 1, -1, -1):
+                if target[index] is event:
+                    target.pop(index)
+                    break
+
+    def _restore_pending_event(self, event: Optional[Dict[str, Any]]):
+        if not event:
+            return
+        target = self._pending_shape_strokes if event["mode"] == "Shape" else self._pending_text_strokes if event["mode"] == "Text" else None
+        if target is not None and not any(existing is event for existing in target):
+            target.append(event)
+
+    def replace_shape_group_with_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):
+        """Replace all strokes in the pending shape group with the recognized outline."""
+        if not self._pending_shape_strokes or self._shape_group_base_canvas is None:
+            return
+        group_events = {id(event) for event in self._pending_shape_strokes}
+        kept_states = []
+        kept_tags = []
+        for state, tag in zip(self.undo_stack, self._undo_tags):
+            event = tag.get("event") if tag and tag.get("kind") == "stroke" else None
+            if event is None or id(event) not in group_events:
+                kept_states.append(state)
+                kept_tags.append(tag)
+        self.undo_stack = kept_states
+        self._undo_tags = kept_tags
+        self.canvas = self._shape_group_base_canvas.copy()
+        self.draw_shape(shape_type, bbox)
+        self.clear_shape_recognition_input()
 
     def replace_latest_stroke_with_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):
         """Replace the most recent sketch with its recognized clean shape."""
@@ -191,25 +257,32 @@ class CanvasManager:
         if len(self.undo_stack) > 1:
             current = self.undo_stack.pop()
             self.redo_stack.append(current)
+            tag = self._undo_tags.pop()
+            self._redo_tags.append(tag)
             self.canvas = self.undo_stack[-1].copy()
             self.last_completed_stroke = []
             self._last_stroke_base_canvas = None
-            self.clear_text_recognition_input()
+            event = tag.get("event") if tag and tag.get("kind") == "stroke" else None
+            self._remove_pending_event(event)
 
     def redo(self):
         if self.redo_stack:
             state = self.redo_stack.pop()
             self.undo_stack.append(state)
+            tag = self._redo_tags.pop() if self._redo_tags else None
+            self._undo_tags.append(tag)
             self.canvas = state.copy()
             self.last_completed_stroke = []
             self._last_stroke_base_canvas = None
-            self.clear_text_recognition_input()
+            event = tag.get("event") if tag and tag.get("kind") == "stroke" else None
+            self._restore_pending_event(event)
 
     def clear(self):
         self.canvas[:] = (255, 255, 255)
         self.last_completed_stroke = []
         self._last_stroke_base_canvas = None
         self.clear_text_recognition_input()
+        self.clear_shape_recognition_input()
         self._save_state_to_history()
 
     def draw_shape(self, shape_type: str, bbox: Tuple[int, int, int, int]):

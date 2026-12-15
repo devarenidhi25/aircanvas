@@ -65,13 +65,58 @@ class TestCanvasManager(unittest.TestCase):
         recognition_input = self.canvas.text_recognition_input(padding=10)
         self.assertIsNotNone(recognition_input)
         isolated_canvas, bbox = recognition_input
-        self.assertEqual(bbox, (90, 90, 170, 140))
-        self.assertTrue(np.any(isolated_canvas[90:141, 90:171] < 240))
+        self.assertEqual(bbox, (82, 82, 178, 148))
+        self.assertTrue(np.any(isolated_canvas[82:149, 82:179] < 240))
         self.assertFalse(np.any(isolated_canvas[240:261, 290:351] < 240))
         self.assertFalse(np.any(isolated_canvas[70:101, 190:260] < 240))
 
         self.canvas.clear_text_recognition_input()
         self.assertIsNone(self.canvas.text_recognition_input())
+
+    def test_undo_removes_only_the_last_text_stroke_from_ocr_input(self):
+        self.canvas.start_stroke((70, 100), text_mode=True)
+        self.canvas.continue_stroke((120, 100))
+        self.canvas.end_stroke()
+        self.canvas.start_stroke((140, 100), text_mode=True)
+        self.canvas.continue_stroke((180, 100))
+        self.canvas.end_stroke()
+
+        self.canvas.undo()
+        _, bbox = self.canvas.text_recognition_input(padding=10)
+        self.assertEqual(bbox, (52, 82, 138, 118))
+
+    def test_text_eraser_updates_the_pending_ocr_image(self):
+        self.canvas.start_stroke((80, 100), text_mode=True)
+        self.canvas.continue_stroke((160, 100))
+        self.canvas.end_stroke()
+
+        self.canvas.is_eraser = True
+        self.canvas.start_stroke((120, 95), text_mode=True)
+        self.canvas.continue_stroke((120, 105))
+        self.canvas.end_stroke()
+        self.canvas.is_eraser = False
+
+        image, _ = self.canvas.text_recognition_input()
+        self.assertTrue(np.all(image[96:105, 116:125] == 255))
+
+    def test_shape_group_combines_separate_pinches_and_preserves_earlier_drawing(self):
+        self.canvas.start_stroke((20, 30))
+        self.canvas.continue_stroke((50, 30))
+        self.canvas.end_stroke()
+
+        for start, end in [((100, 60), (50, 150)), ((50, 150), (150, 150)), ((150, 150), (100, 60))]:
+            self.canvas.start_stroke(start, shape_mode=True)
+            self.canvas.continue_stroke(end)
+            self.canvas.end_stroke()
+
+        image, bbox = self.canvas.shape_recognition_input()
+        from recognition import ShapeRecognizer
+        shape = ShapeRecognizer.recognize_shape(image, bbox)
+        self.assertEqual(shape, "Triangle")
+
+        self.canvas.replace_shape_group_with_shape(shape, bbox)
+        self.assertTrue(np.any(self.canvas.canvas[25:36, 15:56] < 240))
+        self.assertIsNone(self.canvas.shape_recognition_input())
 
 if __name__ == "__main__":
     unittest.main()

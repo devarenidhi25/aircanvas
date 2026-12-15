@@ -17,18 +17,16 @@ from recognition import ShapeRecognizer, HandwritingRecognizer
 
 def convert_current_mode(app_mode, canvas, shape_recognizer, ocr_recognizer, width, height):
     if app_mode == "Shape":
-        bbox = canvas.latest_stroke_bbox(padding=8)
-        recognition_canvas = canvas.latest_stroke_recognition_canvas()
-        if bbox is None or recognition_canvas is None:
-            print("[INFO] Draw and release a shape before converting.")
+        shape_input = canvas.shape_recognition_input()
+        if shape_input is None:
+            print("[INFO] Draw a shape before converting.")
             return
+        recognition_canvas, bbox = shape_input
 
-        recognized_shape = shape_recognizer.recognize_shape(
-            recognition_canvas, bbox, stroke_points=canvas.last_completed_stroke
-        )
+        recognized_shape = shape_recognizer.recognize_shape(recognition_canvas, bbox)
         print(f"[INFO] Recognized shape: {recognized_shape}")
         if recognized_shape != "Unknown":
-            canvas.replace_latest_stroke_with_shape(recognized_shape, bbox)
+            canvas.replace_shape_group_with_shape(recognized_shape, bbox)
         else:
             print("[INFO] Shape not recognized. Try drawing a larger, clearer outline.")
     elif app_mode == "Text":
@@ -59,6 +57,8 @@ def activate_toolbar_button(button, app_mode, canvas, shape_recognizer, ocr_reco
         canvas.is_eraser = False
         if app_mode == "Text":
             canvas.clear_text_recognition_input()
+        elif app_mode == "Shape":
+            canvas.clear_shape_recognition_input()
         print(f"[INFO] Mode switched to: {app_mode}")
     elif btype == "action":
         if bname == "Eraser":
@@ -107,14 +107,19 @@ def main():
 
     print("[INFO] Webcam initialized successfully.")
     print("[INFO] Controls:")
-    print("  - Pinch index & thumb to draw")
-    print("  - Click toolbar buttons by pinching over them")
+    print("  - Face palm toward camera; gently touch thumb and index, move hand to draw")
+    print("  - Separate thumb and index to lift the pen; pinch again to continue")
+    print("  - Draw Shape sides or Text letters with multiple pinches, then Convert once")
+    print("  - Click toolbar buttons with a mouse or one pinch-and-release")
     print("  - Keyboard shortcuts: Q/Esc (Quit), P (Pen), G (Shape), T (Text), E (Eraser)")
     print("    C (Clear), Z (Undo), Y (Redo), S (Save), Enter (Convert), L (Toggle Landmarks)")
     print("[INFO] Text conversion is optional; press Enter in Text mode after OCR setup.")
 
     app_mode = "Pen"  # Pen, Shape, Text
     show_landmarks = True
+    missed_tracking_frames = 0
+    tracking_grace_frames = 4  # about 130 ms at 30 FPS
+    max_bridge_distance = 120
     fps_time = time.time()
     fps_counter = 0
     current_fps = 0.0
@@ -151,12 +156,22 @@ def main():
         drawing_gesture = bool(
             cursor and pinching and cursor[1] > ui.toolbar_height and not open_palm
         )
-        if canvas.current_stroke and not drawing_gesture:
+        if drawing_gesture:
+            missed_tracking_frames = 0
+        elif canvas.current_stroke and not tracking_active:
+            missed_tracking_frames += 1
+            if missed_tracking_frames > tracking_grace_frames:
+                canvas.end_stroke()
+                missed_tracking_frames = 0
+        elif canvas.current_stroke:
             canvas.end_stroke()
+            missed_tracking_frames = 0
 
         # Toolbar actions are one-shot for each pinch. Mouse clicks use the same path.
         mouse_button = ui.consume_mouse_click()
         if mouse_button:
+            if canvas.current_stroke:
+                canvas.end_stroke()
             app_mode = activate_toolbar_button(
                 mouse_button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
             )
@@ -167,9 +182,23 @@ def main():
             )
         if drawing_gesture:
             if not canvas.current_stroke:
-                canvas.start_stroke(cursor, text_mode=(app_mode == "Text"))
+                canvas.start_stroke(
+                    cursor,
+                    text_mode=(app_mode == "Text"),
+                    shape_mode=(app_mode == "Shape"),
+                )
             else:
-                canvas.continue_stroke(cursor)
+                previous = canvas.current_stroke[-1]
+                distance = ((cursor[0] - previous[0]) ** 2 + (cursor[1] - previous[1]) ** 2) ** 0.5
+                if distance > max_bridge_distance:
+                    canvas.end_stroke()
+                    canvas.start_stroke(
+                        cursor,
+                        text_mode=(app_mode == "Text"),
+                        shape_mode=(app_mode == "Shape"),
+                    )
+                else:
+                    canvas.continue_stroke(cursor)
 
         # 4. Canvas Compositing
         display_frame = canvas.composite(frame)
@@ -213,6 +242,7 @@ def main():
         elif key in [ord('g'), ord('G')]:
             app_mode = "Shape"
             canvas.is_eraser = False
+            canvas.clear_shape_recognition_input()
         elif key in [ord('t'), ord('T')]:
             app_mode = "Text"
             canvas.is_eraser = False
