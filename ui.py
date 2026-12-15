@@ -163,6 +163,20 @@ class UIManager:
         status_text = f"Mode: {current_mode} | Color: {current_color} | Size: {current_size} | Status: {pinching_status} | Hand: {tracking_status} | Q: Quit"
         cv2.putText(frame, status_text, (15, status_y + 26), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (220, 220, 220), 1, cv2.LINE_AA)
 
+        ocr_status = app_state.get("ocr_status")
+        if current_mode == "Text" and ocr_status in ("Loading OCR model...", "Recognizing..."):
+            cv2.putText(frame, ocr_status, (self.width - 300, status_y + 26),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 1, cv2.LINE_AA)
+
+        preview = app_state.get("ocr_preview")
+        preview_bbox = app_state.get("ocr_preview_bbox")
+        if preview and preview_bbox:
+            x1, y1, x2, y2 = preview_bbox
+            top = max(self.toolbar_height + 4, y1 - 40)
+            cv2.putText(frame, f"OCR: {preview}  [Enter accept / Backspace discard]",
+                        (max(10, x1), top), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
+                        (0, 220, 255), 2, cv2.LINE_AA)
+
         # 4. Draw cursor indicator if present
         cursor = app_state.get("cursor")
         if cursor:

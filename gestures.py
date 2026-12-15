@@ -7,7 +7,7 @@ import numpy as np
 from typing import List, Tuple, Dict, Any, Optional
 
 class GestureRecognizer:
-    def __init__(self, smoothing_alpha: float = 0.30):
+    def __init__(self, smoothing_alpha: float = 0.45):
         self.alpha = smoothing_alpha
         self.smoothed_cursor: Optional[Tuple[int, int]] = None
 
@@ -15,6 +15,10 @@ class GestureRecognizer:
         self.is_pinching = False
         self.pinch_activate_thresh = 0.12  # Fraction of hand scale
         self.pinch_release_thresh = 0.18   # Fraction of hand scale
+        self._release_frames = 0
+        self._release_debounce = 2
+        self._tracking_miss_frames = 0
+        self._tracking_grace_frames = 6
 
         # Gesture hold timers for mode switches
         self.two_fingers_start_time = 0.0
@@ -53,9 +57,15 @@ class GestureRecognizer:
         if not self.is_pinching:
             if norm_dist < self.pinch_activate_thresh:
                 self.is_pinching = True
+                self._release_frames = 0
         else:
             if norm_dist > self.pinch_release_thresh:
-                self.is_pinching = False
+                self._release_frames += 1
+                if self._release_frames >= self._release_debounce:
+                    self.is_pinching = False
+                    self._release_frames = 0
+            else:
+                self._release_frames = 0
 
         return self.is_pinching
 
@@ -107,10 +117,15 @@ class GestureRecognizer:
         }
 
         if not hands_data or len(hands_data) == 0:
-            self.smoothed_cursor = None
-            self.is_pinching = False
+            self._tracking_miss_frames += 1
+            if self._tracking_miss_frames > self._tracking_grace_frames:
+                self.smoothed_cursor = None
+                self.is_pinching = False
+                self._release_frames = 0
+            result["pinching"] = self.is_pinching
             return result
 
+        self._tracking_miss_frames = 0
         hand = hands_data[0]
         lms = hand['landmarks']
         result["handedness"] = hand['handedness']

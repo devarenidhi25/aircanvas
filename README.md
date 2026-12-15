@@ -109,19 +109,23 @@ cd C:\Users\Nidhi\AirCanvas
 python main.py
 ```
 
-For drawing, keep your palm facing the camera with thumb and index fingertips visible.
-Touch them gently and move your whole hand; keep the other fingers relaxed. The red
-cursor follows the midpoint of the pinched fingertips. Separate thumb and index to
-lift the virtual pen, then pinch again to continue elsewhere. Keep your hand in frame
-and lit well enough for the camera to see it. A plain background is not required, but
-no camera-based hand tracker can guarantee detection in every lighting or scene.
+For drawing, face your palm toward the camera and keep your thumb and index fingertips
+visible. Touch them gently (a small gap is fine) and move your hand to draw; the red
+cursor follows the midpoint between the fingertips. Separate thumb and index to lift
+the pen, then pinch again to start another stroke. Keep your other fingers relaxed,
+your hand inside the camera view, and use enough light to make its edges visible. The
+camera view keeps its proportions and hand detection runs at reduced resolution to
+keep the drawing loop responsive. A plain background is not required.
 
 In **Shape** mode (**G**), draw the outline using one or more pinch strokes, then press
 **Enter** once (or click **Convert** once). Convert replaces the grouped sketch with a
 clean shape. Earlier drawings remain in place. A small gap or tracing bump is allowed;
 an unclear outline is left as drawn. In **Text** mode (**T**), write one word or line
-using multiple strokes, make any corrections, and press **Enter** once. Undo removes
-the last stroke from the current group, and erasing edits its recognition input.
+using multiple strokes and make any corrections. Press **Enter** to submit OCR, wait for
+the suggestion, then press **Enter** again to accept it or **Backspace** to discard it.
+TrOCR loads in the background after entering Text mode, and recognition runs in the
+background so the camera preview remains responsive. Undo removes the last stroke
+from the current group, and erasing edits its recognition input.
 
 Toolbar buttons accept either a mouse click or one pinch over the button; release before
 the next pinch click. Press **P** for Pen mode and **E** to toggle the eraser.

@@ -11,7 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from recognition import ShapeRecognizer
+from recognition import ShapeRecognizer, HandwritingWorker
+import threading
+import time
 
 class TestShapeRecognizer(unittest.TestCase):
     def setUp(self):
@@ -32,6 +34,16 @@ class TestShapeRecognizer(unittest.TestCase):
         cv2.circle(self.canvas, (200, 200), 60, (0, 0, 0), 3)
         bbox = (130, 130, 270, 270)
         shape = ShapeRecognizer.recognize_shape(self.canvas, bbox)
+        self.assertEqual(shape, "Circle")
+
+    def test_rough_raster_circle_is_not_misclassified_as_square(self):
+        # A slightly uneven, hand-like outline often has a four-corner hull.
+        points = []
+        for angle in np.linspace(0, 2 * np.pi, 100, endpoint=False):
+            radius = 62 + 3 * np.sin(5 * angle)
+            points.append((int(200 + radius * np.cos(angle)), int(200 + radius * np.sin(angle))))
+        cv2.polylines(self.canvas, [np.asarray(points, np.int32)], True, (0, 0, 0), 8, cv2.LINE_AA)
+        shape = ShapeRecognizer.recognize_shape(self.canvas, (120, 120, 280, 280))
         self.assertEqual(shape, "Circle")
 
     def test_recognize_square(self):
@@ -85,6 +97,33 @@ class TestShapeRecognizer(unittest.TestCase):
         points = self.sample_closed_path(vertices, samples_per_edge=6)
         shape = ShapeRecognizer.recognize_shape(self.canvas, (20, 20, 180, 180), points)
         self.assertEqual(shape, "Star")
+
+
+class TestHandwritingWorker(unittest.TestCase):
+    def test_recognition_is_dispatched_off_caller_thread(self):
+        release = threading.Event()
+
+        class FakeRecognizer:
+            def load_model(self):
+                return True
+
+            def recognize(self, image, bbox):
+                release.wait(1.0)
+                return "hello"
+
+        worker = HandwritingWorker(FakeRecognizer())
+        image = np.zeros((20, 20, 3), np.uint8)
+        started = time.perf_counter()
+        self.assertTrue(worker.submit(image, (0, 0, 19, 19)))
+        self.assertLess(time.perf_counter() - started, 0.1)
+        self.assertIsNone(worker.poll())
+        release.set()
+        deadline = time.time() + 1.0
+        result = None
+        while result is None and time.time() < deadline:
+            result = worker.poll()
+            time.sleep(0.01)
+        self.assertEqual(result, ((0, 0, 19, 19), "hello"))
 
 if __name__ == "__main__":
     unittest.main()

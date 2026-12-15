@@ -7,12 +7,13 @@ import cv2
 import sys
 import time
 from pathlib import Path
+import numpy as np
 
 from hand_tracker import HandTracker
 from gestures import GestureRecognizer
 from canvas import CanvasManager, BRUSH_SIZES
 from ui import UIManager
-from recognition import ShapeRecognizer, HandwritingRecognizer
+from recognition import ShapeRecognizer, HandwritingWorker
 
 
 def convert_current_mode(app_mode, canvas, shape_recognizer, ocr_recognizer, width, height):
@@ -35,14 +36,13 @@ def convert_current_mode(app_mode, canvas, shape_recognizer, ocr_recognizer, wid
             print("[INFO] Draw a word or line in Text mode before converting.")
             return
         text_canvas, bbox = text_input
-        recognized_text = ocr_recognizer.recognize(text_canvas, bbox)
+        if not ocr_recognizer.submit(text_canvas, bbox):
+            print("[INFO] OCR is already recognizing a word. Please wait.")
+            return None
         canvas.clear_text_recognition_input()
-        print(f"[INFO] Recognized text: {recognized_text}")
-        if recognized_text.startswith("[OCR Unavailable"):
-            print("[INFO] Install OCR support with: python -m pip install -r requirements-ocr.txt")
-            print("[INFO] Then download the model once with: python setup_models.py --ocr")
-        elif recognized_text and not recognized_text.startswith("[Recognition Error"):
-            canvas.draw_text(recognized_text, (200, 300))
+        print("[INFO] OCR started in background. Press Enter to accept the result, Backspace to discard.")
+        return bbox
+    return None
 
 
 def activate_toolbar_button(button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height):
@@ -57,6 +57,7 @@ def activate_toolbar_button(button, app_mode, canvas, shape_recognizer, ocr_reco
         canvas.is_eraser = False
         if app_mode == "Text":
             canvas.clear_text_recognition_input()
+            ocr_recognizer.load_async()
         elif app_mode == "Shape":
             canvas.clear_shape_recognition_input()
         print(f"[INFO] Mode switched to: {app_mode}")
@@ -94,7 +95,7 @@ def main():
     canvas = CanvasManager(width=width, height=height)
     ui = UIManager(width=width, height=height)
     shape_recognizer = ShapeRecognizer()
-    ocr_recognizer = HandwritingRecognizer()
+    ocr_recognizer = HandwritingWorker()
 
     # Open webcam
     cap = cv2.VideoCapture(0)
@@ -118,8 +119,10 @@ def main():
     app_mode = "Pen"  # Pen, Shape, Text
     show_landmarks = True
     missed_tracking_frames = 0
-    tracking_grace_frames = 4  # about 130 ms at 30 FPS
+    tracking_grace_frames = 6  # bridge a brief detector dropout (about 200 ms)
     max_bridge_distance = 120
+    ocr_preview = None
+    ocr_preview_bbox = None
     fps_time = time.time()
     fps_counter = 0
     current_fps = 0.0
@@ -136,12 +139,22 @@ def main():
         # Mirror frame for natural interaction
         frame = cv2.flip(frame, 1)
 
-        # Ensure frame dimensions match canvas
-        if frame.shape[1] != width or frame.shape[0] != height:
-            frame = cv2.resize(frame, (width, height))
+        # Fit the camera image without stretching, then run hand detection at
+        # half resolution. The same fit geometry is used for canvas coordinates.
+        source_h, source_w = frame.shape[:2]
+        scale = min(width / source_w, height / source_h)
+        fitted_w, fitted_h = max(1, int(source_w * scale)), max(1, int(source_h * scale))
+        fitted = cv2.resize(frame, (fitted_w, fitted_h), interpolation=cv2.INTER_LINEAR)
+        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        offset_x, offset_y = (width - fitted_w) // 2, (height - fitted_h) // 2
+        frame[offset_y:offset_y + fitted_h, offset_x:offset_x + fitted_w] = fitted
 
         # 1. Hand Tracking
-        hands_data = tracker.process_frame(frame)
+        detection_frame = cv2.resize(frame, (width // 2, height // 2), interpolation=cv2.INTER_AREA)
+        hands_data = tracker.process_frame(detection_frame)
+        if hands_data:
+            for hand in hands_data:
+                hand["landmarks"] = [(x * 2, y * 2, z * 2) for x, y, z in hand["landmarks"]]
         tracking_active = hands_data is not None and len(hands_data) > 0
 
         # 2. Gesture Analysis
@@ -149,12 +162,12 @@ def main():
         cursor = gesture_state["cursor"]
         pinching = gesture_state["pinching"]
         pinch_started = gesture_state["pinch_started"]
-        open_palm = gesture_state["open_palm"]
 
         # A stroke is active only while a pinched hand is in the drawing area.
-        # Finalize it immediately on release, hand loss, open palm, or toolbar entry.
+        # A pinch alone controls the pen. Open-palm classification is not used
+        # here because it can overlap a valid pinch and silently suppress ink.
         drawing_gesture = bool(
-            cursor and pinching and cursor[1] > ui.toolbar_height and not open_palm
+            cursor and pinching and cursor[1] > ui.toolbar_height
         )
         if drawing_gesture:
             missed_tracking_frames = 0
@@ -175,11 +188,15 @@ def main():
             app_mode = activate_toolbar_button(
                 mouse_button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
             )
+            if app_mode == "Text":
+                ocr_recognizer.load_async()
         if pinch_started and cursor and cursor[1] <= ui.toolbar_height:
             pinch_button = ui.check_button_click(cursor)
             app_mode = activate_toolbar_button(
                 pinch_button, app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
             )
+            if app_mode == "Text":
+                ocr_recognizer.load_async()
         if drawing_gesture:
             if not canvas.current_stroke:
                 canvas.start_stroke(
@@ -200,6 +217,19 @@ def main():
                 else:
                     canvas.continue_stroke(cursor)
 
+        # Pick up completed OCR results without blocking the camera loop.
+        ocr_result = ocr_recognizer.poll()
+        if ocr_result:
+            result_bbox, result_text = ocr_result
+            if result_text.startswith("[OCR Unavailable"):
+                print("[INFO] Install OCR support with: python -m pip install -r requirements-ocr.txt")
+                print("[INFO] Then download the model once with: python setup_models.py --ocr")
+            elif result_text.startswith("[Recognition Error"):
+                print(f"[WARNING] {result_text}")
+            elif result_text:
+                ocr_preview, ocr_preview_bbox = result_text, result_bbox
+                print(f"[INFO] OCR suggestion: {result_text!r}. Press Enter to accept or Backspace to discard.")
+
         # 4. Canvas Compositing
         display_frame = canvas.composite(frame)
 
@@ -216,7 +246,10 @@ def main():
             "tracking": tracking_active,
             "pinching": pinching,
             "drawing": drawing_gesture,
-            "cursor": cursor
+            "cursor": cursor,
+            "ocr_status": ocr_recognizer.status,
+            "ocr_preview": ocr_preview,
+            "ocr_preview_bbox": ocr_preview_bbox
         }
         display_frame = ui.draw_ui(display_frame, app_state)
 
@@ -247,6 +280,7 @@ def main():
             app_mode = "Text"
             canvas.is_eraser = False
             canvas.clear_text_recognition_input()
+            ocr_recognizer.load_async()
         elif key in [ord('e'), ord('E')]:
             canvas.toggle_eraser()
         elif key in [ord('c'), ord('C')]:
@@ -273,9 +307,22 @@ def main():
         elif key == 13:  # Enter key
             if canvas.current_stroke:
                 canvas.end_stroke()
-            convert_current_mode(
-                app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
-            )
+            if app_mode == "Text" and ocr_preview:
+                x1, y1, _, y2 = ocr_preview_bbox
+                baseline = min(height - 10, max(35, y2 + 35))
+                canvas.draw_text(ocr_preview, (max(10, x1), baseline))
+                print(f"[INFO] Accepted OCR text: {ocr_preview}")
+                ocr_preview = ocr_preview_bbox = None
+            else:
+                submitted_bbox = convert_current_mode(
+                    app_mode, canvas, shape_recognizer, ocr_recognizer, width, height
+                )
+                if submitted_bbox:
+                    ocr_preview_bbox = submitted_bbox
+        elif key in (8, 127):  # Backspace discards a suggestion
+            if ocr_preview:
+                print(f"[INFO] Discarded OCR suggestion: {ocr_preview}")
+                ocr_preview = ocr_preview_bbox = None
 
     # Cleanup
     cap.release()

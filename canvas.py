@@ -106,6 +106,9 @@ class CanvasManager:
         if shape_mode and not self._pending_shape_strokes:
             self._shape_group_base_canvas = self.canvas.copy()
         self._stroke_brush_size = self.current_brush_size
+        color = (255, 255, 255) if self._stroke_is_eraser else self.current_color
+        radius = max(1, self._stroke_brush_size if self._stroke_is_eraser else self._stroke_brush_size // 2)
+        cv2.circle(self.canvas, pt, radius, color, -1, cv2.LINE_AA)
 
     def continue_stroke(self, pt: Tuple[int, int]):
         if not self.current_stroke:

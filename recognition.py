@@ -5,6 +5,8 @@ recognition.py - Geometric shape recognition and optional TrOCR handwriting reco
 
 import cv2
 import numpy as np
+import queue
+import threading
 from pathlib import Path
 from typing import Optional, Tuple, List, Dict, Any
 
@@ -70,14 +72,16 @@ class ShapeRecognizer:
         hull_approx = cv2.approxPolyDP(hull, 0.04 * cv2.arcLength(hull, True), True)
         hull_vertices = len(hull_approx)
 
+        # Rounded outlines can collapse to a four-point hull after rasterization.
+        # Test roundness first so a circle is not mistaken for a square.
+        if circularity > 0.84 and 0.72 <= aspect_ratio <= 1.38 and hull_vertices >= 4:
+            return "Circle"
         if hull_vertices == 3 and solidity > 0.75:
             return "Triangle"
         elif hull_vertices == 4 and solidity > 0.75:
             if 0.78 <= aspect_ratio <= 1.28:
                 return "Square"
             return "Rectangle"
-        elif circularity > 0.78 and hull_vertices > 5:
-            return "Circle"
         elif vertices >= 8 and solidity < 0.78:
             if circularity < 0.52:
                 return "Star"
@@ -133,12 +137,14 @@ class ShapeRecognizer:
 
         # The convex hull suppresses small bumps and retraced marks while the
         # original path vertex count distinguishes concave stars and hearts.
+        # Circle check must precede the four-corner hull test: rough hand circles
+        # often have a nearly square convex hull.
+        if circularity > 0.72 and 0.72 <= aspect_ratio <= 1.38 and hull_vertices >= 5:
+            return "Circle"
         if hull_vertices == 3 and vertices <= 8 and solidity > 0.50:
             return "Triangle"
         if hull_vertices == 4 and vertices <= 9 and solidity > 0.55:
             return "Square" if 0.78 <= aspect_ratio <= 1.28 else "Rectangle"
-        if circularity > 0.72 and 0.72 <= aspect_ratio <= 1.38 and hull_vertices >= 5:
-            return "Circle"
         if vertices >= 8 and hull_vertices in (4, 5, 6) and solidity < 0.76:
             return "Star" if circularity < 0.52 else "Heart"
         return "Unknown"
@@ -159,7 +165,10 @@ class HandwritingRecognizer:
             import torch
             from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
-            print(f"[INFO] Lazily loading TrOCR model ({self.model_name})...")
+            # Limiting Torch threads avoids OCR saturating every CPU core while
+            # the real-time camera loop is active.
+            torch.set_num_threads(2)
+            print(f"[INFO] Loading TrOCR model ({self.model_name})...")
             self.processor = TrOCRProcessor.from_pretrained(self.model_name)
             self.model = VisionEncoderDecoderModel.from_pretrained(self.model_name)
             self.model.eval()
@@ -208,3 +217,67 @@ class HandwritingRecognizer:
         except Exception as e:
             print(f"[ERROR] OCR inference failed: {e}")
             return "[Recognition Error]"
+
+
+class HandwritingWorker:
+    """Run OCR model loading and inference off the real-time camera/UI thread."""
+
+    def __init__(self, recognizer: Optional[HandwritingRecognizer] = None):
+        self.recognizer = recognizer or HandwritingRecognizer()
+        self._jobs = queue.Queue()
+        self._results = queue.Queue()
+        self._lock = threading.Lock()
+        self._status = "Not loaded"
+        self._busy = False
+        self._thread = threading.Thread(target=self._run, name="AirCanvas-OCR", daemon=True)
+        self._thread.start()
+
+    @property
+    def status(self) -> str:
+        with self._lock:
+            return self._status
+
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return self._busy
+
+    def load_async(self) -> None:
+        with self._lock:
+            if self._status != "Not loaded":
+                return
+            self._status = "Loading OCR model..."
+        self._jobs.put(("load", None, None))
+
+    def submit(self, canvas: np.ndarray, bbox: Tuple[int, int, int, int]) -> bool:
+        with self._lock:
+            if self._busy:
+                return False
+            self._busy = True
+            self._status = "Recognizing..."
+        self._jobs.put(("recognize", canvas.copy(), bbox))
+        return True
+
+    def poll(self):
+        try:
+            result = self._results.get_nowait()
+        except queue.Empty:
+            return None
+        with self._lock:
+            self._busy = False
+            failed = result[1].startswith(("[OCR Unavailable", "[Recognition Error"))
+            self._status = "OCR unavailable" if failed else "Ready"
+        return result
+
+    def _run(self):
+        while True:
+            action, canvas, bbox = self._jobs.get()
+            if action == "load":
+                ok = self.recognizer.load_model()
+                with self._lock:
+                    self._status = "Ready" if ok else "OCR unavailable"
+                continue
+            if self.status == "Not loaded":
+                self.recognizer.load_model()
+            text = self.recognizer.recognize(canvas, bbox)
+            self._results.put((bbox, text))

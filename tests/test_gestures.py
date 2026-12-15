@@ -57,9 +57,22 @@ class TestGestureRecognizer(unittest.TestCase):
         self.assertFalse(self.recognizer.analyze_gestures([hand])["pinch_started"])
 
         landmarks[8] = (100, 100, 0)
+        self.assertTrue(self.recognizer.analyze_gestures([hand])["pinching"])
         self.assertFalse(self.recognizer.analyze_gestures([hand])["pinching"])
         landmarks[8] = (52, 52, 0)
         self.assertTrue(self.recognizer.analyze_gestures([hand])["pinch_started"])
+
+    def test_brief_hand_tracking_dropout_keeps_pinch_state(self):
+        landmarks = [(0, 0, 0)] * 21
+        landmarks[0] = (0, 0, 0)
+        landmarks[9] = (0, 100, 0)
+        landmarks[4] = (50, 50, 0)
+        landmarks[8] = (52, 52, 0)
+        hand = {"landmarks": landmarks, "handedness": "Right"}
+
+        self.assertTrue(self.recognizer.analyze_gestures([hand])["pinching"])
+        self.assertTrue(self.recognizer.analyze_gestures(None)["pinching"])
+        self.assertTrue(self.recognizer.analyze_gestures([hand])["pinching"])
 
 if __name__ == "__main__":
     unittest.main()
